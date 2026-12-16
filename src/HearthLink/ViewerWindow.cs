@@ -64,6 +64,9 @@ public sealed class Viewer : Form
     int held;
     int lastX=-1,lastY=-1;
     readonly Label commandNotice=new() {Dock=DockStyle.Bottom,Height=48,BackColor=Brand.Navy,ForeColor=Color.White,TextAlign=ContentAlignment.MiddleCenter,Visible=false};
+    // Floats over the picture without resizing it (a docked bar would shift the picture under the pointer); a click or a few seconds hide it.
+    readonly Label inputNotice=new() {Visible=false,AutoSize=false,Size=new(640,64),Padding=new(14,6,14,6),BackColor=Color.FromArgb(255,214,102),ForeColor=Brand.Ink,TextAlign=ContentAlignment.MiddleCenter,UseMnemonic=false,Cursor=Cursors.Hand,Font=new("Segoe UI",10)};
+    readonly System.Windows.Forms.Timer inputNoticeTimer=new() {Interval=9000};
     readonly Label status=new() {ForeColor=Color.White,AutoEllipsis=true,Width=310,Height=38,Padding=new(8)};
     readonly CancellationTokenSource stop=new();
     readonly InputMailbox outbound=new();
@@ -97,6 +100,9 @@ public sealed class Viewer : Form
     [System.ComponentModel.Browsable(false)]
     public string AgentStatus=>agentStatus;
     public event Action? SessionStateChanged;
+    /// <summary>The blocked-input notice on show, or null when none is.</summary>
+    [System.ComponentModel.Browsable(false)]
+    public string? InputNotice=>inputNotice.Visible?inputNotice.Text:null;
     [System.ComponentModel.Browsable(false)]
     public bool SessionActive=>!stop.IsCancellationRequested && !closing && !sessionLost;
     [System.ComponentModel.Browsable(false)]
@@ -170,7 +176,9 @@ public sealed class Viewer : Form
             lostButtons.Controls.Add(again);
         }
         lost.Controls.AddRange([lostText,lostButtons]); Controls.Add(lost);
-        Resize+=(_,_)=> { PlaceBar(); PlaceLost(); }; bar.SizeChanged+=(_,_)=>PlaceBar();
+        Controls.Add(inputNotice); inputNotice.BringToFront();
+        inputNotice.Click+=(_,_)=>HideInputNotice(); inputNoticeTimer.Tick+=(_,_)=>HideInputNotice();
+        Resize+=(_,_)=> { PlaceBar(); PlaceLost(); PlaceInputNotice(); }; bar.SizeChanged+=(_,_)=>PlaceBar();
         barTimer.Tick+=(_,_)=>
         {
             bool over=bar.Visible && bar.Bounds.Contains(PointToClient(Cursor.Position));
@@ -221,7 +229,7 @@ public sealed class Viewer : Form
                 shownFrames=0; counter.Restart();
             }
         };
-        FormClosed+=(_,_)=> {closing=true; barTimer.Dispose(); transfers?.Cancel(); fileManager?.Close(); stop.Cancel(); Drop(); screen.ClearFrame(); SessionStateChanged?.Invoke();};
+        FormClosed+=(_,_)=> {closing=true; barTimer.Dispose(); inputNoticeTimer.Dispose(); transfers?.Cancel(); fileManager?.Close(); stop.Cancel(); Drop(); screen.ClearFrame(); SessionStateChanged?.Invoke();};
         Shown+=async(_,_)=>
         {
             var writing=Task.Run(WriteInput); await Task.Run(ReadFrames); stop.Cancel(); Drop();
@@ -312,6 +320,23 @@ public sealed class Viewer : Form
     /// which would freeze the window if done on the UI thread.
     /// </summary>
     void Drop()=>_=Task.Run(connection.Dispose);
+    void PlaceInputNotice()
+    {
+        inputNotice.Width=Math.Max(200,Math.Min(640,screen.Width-40));
+        // Tall enough for every line of the message at this width.
+        var text=TextRenderer.MeasureText(inputNotice.Text,inputNotice.Font,new(inputNotice.Width-inputNotice.Padding.Horizontal,int.MaxValue),TextFormatFlags.WordBreak);
+        inputNotice.Height=text.Height+inputNotice.Padding.Vertical+12;
+        inputNotice.Location=new(screen.Left+Math.Max(0,(screen.Width-inputNotice.Width)/2),Math.Max(0,screen.Bottom-inputNotice.Height-24));
+    }
+    /// <summary>Says why the other PC ignored a click or key; the same reason again restarts the timer.</summary>
+    public void ShowInputBlocked(InputBlock block,string? window,bool hostElevated)
+    {
+        string text=InputBlocks.Message(block,window,hostElevated);
+        if(text.Length==0 || IsDisposed) return;
+        inputNotice.Text=text; PlaceInputNotice(); inputNotice.Visible=true; inputNotice.BringToFront();
+        inputNoticeTimer.Stop(); inputNoticeTimer.Start();
+    }
+    void HideInputNotice() {inputNoticeTimer.Stop(); inputNotice.Visible=false;}
     void PlaceLost()=>lost.Location=new(Math.Max(0,(ClientSize.Width-lost.Width)/2),Math.Max(0,(ClientSize.Height-lost.Height)/2));
     /// <summary>Shows why the session ended over the remote screen, with Reconnect and Close.</summary>
     void Lose(string message)
@@ -319,7 +344,7 @@ public sealed class Viewer : Form
         if(IsDisposed || lost.Visible) return;
         status.Text="Disconnected"; lostText.Text=message;
         sessionLost=true;
-        PlaceLost(); lost.Visible=true; lost.BringToFront();
+        HideInputNotice(); PlaceLost(); lost.Visible=true; lost.BringToFront();
         transfers?.Cancel();
         SessionStateChanged?.Invoke();
     }
@@ -397,6 +422,12 @@ public sealed class Viewer : Form
                 if(packet.Kind=="command-result")
                 {
                     await this.InvokeAsync(()=> {if(!IsDisposed) {commandNotice.Text=packet.Text; commandNotice.Visible=true;}},stop.Token);
+                    continue;
+                }
+                if(packet.Kind==InputBlocks.Kind)
+                {
+                    var block=Enum.IsDefined((InputBlock)packet.Value)?(InputBlock)packet.Value:InputBlock.None;
+                    await this.InvokeAsync(()=>ShowInputBlocked(block,packet.Text,packet.Down),stop.Token);
                     continue;
                 }
                 var frame=packet.Frame??throw new InvalidDataException("Unsupported stream. Update both PCs to HearthLink 0.2.0.");

@@ -1,4 +1,4 @@
-#define AppVersion "0.6.7"
+#define AppVersion "0.6.8"
 #ifndef PublishDir
   #define PublishDir "..\artifacts\publish"
 #endif
@@ -9,7 +9,7 @@ AppVersion={#AppVersion}
 DefaultDirName={autopf}\HearthLink
 DefaultGroupName=HearthLink
 OutputDir=..\artifacts
-OutputBaseFilename=HearthLink-0.6.7-win-x64-setup
+OutputBaseFilename=HearthLink-0.6.8-win-x64-setup
 SetupIconFile=..\assets\HearthLink.ico
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -33,3 +33,4 @@ Filename: "{app}\HearthLink.exe"; Description: "Launch HearthLink"; Flags: nowai
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "HearthLink"; ValueType: none; Flags: dontcreatekey uninsdeletevalue
 [UninstallRun]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""HearthLink Host TCP"" program=""{app}\HearthLink.exe"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveHearthLinkFirewall"
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""HearthLink (administrator)"" /F"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveHearthLinkAdminTask"

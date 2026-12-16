@@ -10,6 +10,8 @@ public sealed class Settings
     public string Name { get; set; }=Environment.MachineName;
     public string LastTarget {get;set;}="";
     public bool StartWithWindows {get;set;}=true;
+    /// <summary>Host with administrator rights, so input reaches administrator windows. Started through <see cref="HearthLink.Core.StartupTask"/> after sign-in; changed only at this PC, behind a UAC prompt.</summary>
+    public bool RunElevated {get;set;}
     public bool CheckUpdates {get;set;}=true;
     public bool Host { get; set; }
     public bool Controller { get; set; }=true;

@@ -98,6 +98,7 @@ static class ViewerChecks
         finally {await window.OnUi(()=> {commandViewer.Close(); return true;}); commandHost.Dispose();}
 
         await Drag(window,host,controller,check);
+        await Blocked(window,host,controller,check);
 
         bool ended=false;
         // Do not depend on or move the user's actual pointer: hovering intentionally keeps the notice open.
@@ -111,6 +112,40 @@ static class ViewerChecks
         bool expanded=await window.OnUi(()=> { notice.Expand(); return !notice.Collapsed && notice.Height>100; });
         await window.OnUi(()=> { notice.EndButton.PerformClick(); notice.CloseAfterSession(); return true; });
         check(expanded && ended,"the collapsed tab expands back to End session");
+    }
+    /// <summary>The host's blocked-input notice shows over the picture, ignores unknown reasons, and never stalls the video.</summary>
+    static async Task Blocked(MainWindow window,IdentityStore host,IdentityStore controller,Action<bool,string> check)
+    {
+        var (end,hostEnd)=await FileChecks.Linked(host,controller);
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var viewer=await window.OnUi(()=> {var v=new Viewer(end,"blocked",true,["test"],initialQuality:0) {ShowInTaskbar=false,Opacity=0}; v.Show(); return v;});
+        try
+        {
+            check(await window.OnUi(()=>viewer.InputNotice==null),"no blocked-input notice before the host sends one");
+            await hostEnd.Send(new(InputBlocks.Kind,Text:"Administrator: Command Prompt",Value:(int)InputBlock.Administrator),limit.Token);
+            await hostEnd.Send(new("frame",Frame:new(Jpeg(1),64,48,0,1,100,100,10)),limit.Token);
+            while((await hostEnd.Read(limit.Token)).Kind!="presented") { }
+            string? shown=await window.OnUi(()=>viewer.InputNotice);
+            check(shown!=null && shown.Contains("Administrator: Command Prompt") && shown.Contains("Run HearthLink as administrator"),"an administrator window on the host shows a notice naming it, and video continues");
+            var placed=await window.OnUi(()=>
+            {
+                var label=viewer.Controls.OfType<Label>().Single(l=>l.Visible && l.Text==shown);
+                var screen=(Control)typeof(Viewer).GetField("screen",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(viewer)!;
+                return (Inside:screen.Bounds.Contains(label.Bounds),Same:screen.Bounds,Label:label);
+            });
+            check(placed.Inside,"the notice floats over the picture instead of resizing it");
+            await window.OnUi(()=> {typeof(Control).GetMethod("OnClick",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.Invoke(placed.Label,[EventArgs.Empty]); return true;});
+            check(await window.OnUi(()=>viewer.InputNotice==null),"a click dismisses the notice");
+            await hostEnd.Send(new(InputBlocks.Kind,Value:99),limit.Token);
+            await hostEnd.Send(new(InputBlocks.Kind,Value:(int)InputBlock.Protected,Down:true),limit.Token);
+            await hostEnd.Send(new("frame",Frame:new(Jpeg(1),64,48,0,2,100,100,10)),limit.Token);
+            while((await hostEnd.Read(limit.Token)).Kind!="presented") { }
+            string? secure=await window.OnUi(()=>viewer.InputNotice);
+            check(secure!=null && secure.Contains("lock screen") && await window.OnUi(()=>viewer.SessionActive),"an unknown reason is ignored without ending the session, and the lock screen has its own notice");
+        }
+        finally {await window.OnUi(()=> {viewer.Close(); return true;}); hostEnd.Dispose();}
+        check(InputGuard.Check(new("move",X:1,Y:1)).Block==InputBlock.None && InputGuard.Check(new("button",Value:1)).Block==InputBlock.None,"the host never checks moves or releases");
+        check(!InputGuard.Elevated || InputGuard.CanElevate,"a copy already running as administrator counts as able to elevate");
     }
     /// <summary>Drives the viewer's own mouse handlers (not the user's real pointer) through a drag that leaves the picture.</summary>
     static async Task Drag(MainWindow window,IdentityStore host,IdentityStore controller,Action<bool,string> check)

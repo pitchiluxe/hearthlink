@@ -75,10 +75,12 @@ public sealed partial class MainWindow
         var accessController=new CheckBox {Name="ControllerAccess",Text="Use as a controller",AutoSize=true,Checked=controllerEnabled.Checked};
         accessController.CheckedChanged+=(_,_)=>controllerEnabled.Checked=accessController.Checked;
         controllerEnabled.CheckedChanged+=(_,_)=>accessController.Checked=controllerEnabled.Checked;
+        runElevated.Click+=async(_,_)=>await ChangeAdminMode(!identity.Config.RunElevated); RefreshAdminMode();
         // Reparent these controls once. Navigation only changes page visibility.
         pages.Add("Access & security",Page("Access & security","Choose who can access this PC. Removing a PC revokes both roles.",
             (hostEnabled,38),(accessController,38),(lanListener,48),(unattended,48),
             (Note("Unattended changes require Windows Hello on this PC. Pairing and session approval rules remain in effect."),50),
+            (runElevated,44),(runElevatedNote,50),
             (Row(Action("End remote session",()=>server?.Disconnect())),46),(securityList,-1)));
         var defaultControl=new CheckBox {Name="DefaultControl",Text="Request keyboard and mouse control by default",Checked=identity.Config.DefaultControl,AutoSize=true};
         var quality=new ComboBox {Name="DefaultQuality",DropDownStyle=ComboBoxStyle.DropDownList,Width=230};
@@ -100,8 +102,8 @@ public sealed partial class MainWindow
                 identity.Config.DefaultControl=defaultControl.Checked; identity.Config.DefaultQuality=quality.SelectedIndex; identity.Config.CheckUpdates=autoUpdates.Checked;
                 identity.Config.ConflictPolicy=FileConflicts.Choices[Math.Max(0,conflicts.SelectedIndex)];
                 identity.Config.StartWithWindows=startup.Checked;
-                try {WindowsStartup.Apply(startup.Checked); identity.Save();}
-                catch {identity.Config.StartWithWindows=previousStartup; try {WindowsStartup.Apply(previousStartup);} catch { } identity.Config.DefaultControl=previousControl; identity.Config.DefaultQuality=previousQuality; identity.Config.CheckUpdates=previousUpdates; identity.Config.ConflictPolicy=previousConflicts; throw;}
+                try {WindowsStartup.Apply(startup.Checked,identity.Config.RunElevated); identity.Save();}
+                catch {identity.Config.StartWithWindows=previousStartup; try {WindowsStartup.Apply(previousStartup,identity.Config.RunElevated);} catch { } identity.Config.DefaultControl=previousControl; identity.Config.DefaultQuality=previousQuality; identity.Config.CheckUpdates=previousUpdates; identity.Config.ConflictPolicy=previousConflicts; throw;}
                 control.Checked=defaultControl.Checked; settingsNote.Text="Preferences saved. They apply to new sessions.";
             }
             catch(Exception e) when(e is IOException or UnauthorizedAccessException or System.Security.SecurityException) {settingsNote.Text="Could not save. Check disk space and access to your profile folder.";}

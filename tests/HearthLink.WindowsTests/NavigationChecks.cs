@@ -33,6 +33,9 @@ static class NavigationChecks
         var accessController=Descendants(owner).OfType<CheckBox>().Single(c=>c.Name=="ControllerAccess");
         var settingsController=(CheckBox)typeof(MainWindow).GetField("controllerEnabled",flags)!.GetValue(owner)!;
         check(accessController.Visible && accessController.Text=="Use as a controller","controller option is visible under Access & security");
+        var runElevated=Descendants(owner).OfType<CheckBox>().Single(c=>c.Name=="RunElevated");
+        check(runElevated.Visible && !runElevated.AutoCheck && runElevated.Checked==identity.Config.RunElevated && !new Settings().RunElevated,"Run as administrator sits under Access & security, is off by default, and changes only through its confirmation");
+        check(Descendants(owner).OfType<Label>().Any(l=>l.Visible && l.Text.Contains("Lock screens and UAC prompts still need someone at this PC")),"the administrator option says what it cannot reach");
         bool controllerBefore=settingsController.Checked;
         try
         {

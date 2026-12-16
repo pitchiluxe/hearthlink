@@ -443,7 +443,7 @@ public sealed partial class MainWindow : Form
             string route=direct?"direct":"relay";
             connectionProgress.Text="Waiting for session approval on "+name+" • "+route;
             using var timeout=CancellationTokenSource.CreateLinkedTokenSource(navigationLifetime.Token); timeout.CancelAfter(TimeSpan.FromMinutes(2));
-            await connection.Send(new("session",Control:allowControl,Value:Wire.ProtocolVersion),timeout.Token);
+            await connection.Send(new("session",Control:allowControl,Value:Wire.ProtocolVersion,Commands:[InputBlocks.Capability]),timeout.Token);
             var reply=await connection.Read(timeout.Token);
             if(reply.Kind!="ready") throw new InvalidOperationException(reply.Text??"Host rejected the session.");
             if(reply.Value!=Wire.ProtocolVersion) throw new InvalidOperationException("Update HearthLink on BOTH PCs to the latest version. Existing pairing is preserved.");

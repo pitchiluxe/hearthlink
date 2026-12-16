@@ -1,6 +1,8 @@
 # HearthLink
 
-Original Windows 11 remote desktop application for your own PCs. **Version 0.6.7 is an attended test build, not the complete requested release. Two-physical-PC acceptance is pending.** No fake devices or simulated sessions appear in the application.
+Original Windows 11 remote desktop application for your own PCs. **Version 0.6.8 is an attended test build, not the complete requested release. Two-physical-PC acceptance is pending.** No fake devices or simulated sessions appear in the application.
+
+Version 0.6.8 explains ignored clicks. When the other PC drops your clicks or typing because the window under them runs as administrator, or because it is showing the lock screen or a UAC prompt, a banner over the picture says so and names the window. **Access & security → Run HearthLink as administrator** (on the PC being controlled) restarts HearthLink with administrator rights after a Windows permission prompt, and starts it that way after sign-in, so remote control works in administrator windows. Lock screens and UAC prompts still need someone at that PC.
 
 Version 0.6.7 stops copies from replacing same-named files without asking. **Settings → General → When a copied file already exists** chooses **Ask me each time** (the default), **Keep both** (saves `name (2).ext`), **Skip** or **Replace**. The question shows both file sizes and can apply one answer to a whole folder copy. Getting files works with any host version; sending needs 0.6.7 on the other PC, and HearthLink warns before sending to an older PC that can only replace.
 

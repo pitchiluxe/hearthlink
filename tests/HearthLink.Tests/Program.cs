@@ -54,6 +54,26 @@ Check(UnattendedAccess.IsActivity("hwheel"),"horizontal scrolling counts as cont
     Check((int)FileConflict.Replace==0,"an older controller's put (no choice sent) still means replace");
     Check(FileConflicts.Choices[0]==FileConflict.Ask && new HashSet<FileConflict>(FileConflicts.Choices).Count==4,"settings offer Ask first and every choice once");
 }
+{
+    Check(InputBlocks.Checks(new("button",Value:1,Down:true)) && InputBlocks.Checks(new("key",Value:65,Down:true)) && InputBlocks.Checks(new("wheel",Value:120)) && InputBlocks.Checks(new("hwheel",Value:120)),"presses, key downs and wheel turns are checked for blocked input");
+    Check(!InputBlocks.Checks(new("move",X:5,Y:5)) && !InputBlocks.Checks(new("button",Value:1)) && !InputBlocks.Checks(new("key",Value:65)) && !InputBlocks.Checks(new("release")),"moves and releases are never checked, so a drag costs nothing extra");
+    string? title=InputBlocks.Title("Task\u202EManager\r\n"+new string('x',200));
+    Check(title!=null && title.Length<=InputBlocks.MaxTitle+1 && title.EndsWith("…") && !title.Any(c=>char.IsControl(c) || c=='\u202E'),"window titles from the other PC are cleaned and shortened");
+    Check(InputBlocks.Title(" \r\n ")==null,"a blank window title shows no name");
+    string admin=InputBlocks.Message(InputBlock.Administrator,"Task Manager",false);
+    Check(admin.Contains("“Task Manager”") && admin.Contains("Run HearthLink as administrator"),"an administrator window names itself and points to the host setting");
+    Check(!InputBlocks.Message(InputBlock.Administrator,null,true).Contains("Run HearthLink as administrator"),"a host already running as administrator is not told to turn it on");
+    Check(InputBlocks.Message(InputBlock.Protected,null,false).Contains("lock screen") && InputBlocks.Message(InputBlock.None,null,false)=="","the secure desktop has its own message and no block has none");
+    var spacing=new BlockNotices();
+    Check(spacing.ShouldSend(InputBlock.Administrator,1000) && !spacing.ShouldSend(InputBlock.Administrator,2000) && !spacing.ShouldSend(InputBlock.None,2100),"repeated blocked clicks send one notice, not one per click");
+    Check(spacing.ShouldSend(InputBlock.Protected,2200) && spacing.ShouldSend(InputBlock.Administrator,2300) && spacing.ShouldSend(InputBlock.Administrator,2300+BlockNotices.QuietMilliseconds),"a new reason is reported at once and the same one again after the quiet time");
+    var task=System.Xml.Linq.XDocument.Parse(StartupTask.Xml(@"C:\Program Files\HearthLink & Co\HearthLink.exe","S-1-5-21-1-2-3-1001"));
+    System.Xml.Linq.XNamespace ns="http://schemas.microsoft.com/windows/2004/02/mit/task";
+    Check(task.Descendants(ns+"RunLevel").Single().Value=="HighestAvailable" && task.Descendants(ns+"LogonType").Single().Value=="InteractiveToken","the startup task runs as administrator in the signed-in session");
+    Check(task.Descendants(ns+"UserId").All(u=>u.Value=="S-1-5-21-1-2-3-1001") && task.Descendants(ns+"UserId").Count()==2,"the startup task starts only at this user's sign-in, as this user");
+    Check(task.Descendants(ns+"Command").Single().Value==@"C:\Program Files\HearthLink & Co\HearthLink.exe" && task.Descendants(ns+"Arguments").Single().Value=="--startup","the startup task keeps the exact path and starts minimized");
+    Check(task.Descendants(ns+"DisallowStartIfOnBatteries").Single().Value=="false" && task.Descendants(ns+"ExecutionTimeLimit").Single().Value=="PT0S","the startup task runs on battery and is never stopped after a time limit");
+}
 using var malformed = new MemoryStream(new byte[4]);
 bool rejected=false;
 try { await Wire.Read(malformed); } catch(InvalidDataException) { rejected=true; }

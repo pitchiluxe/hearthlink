@@ -118,6 +118,8 @@ public sealed class HostServer : IDisposable
                     int monitor=0,profile=0;
                     using var window=new FrameWindow();
                     var pressed=new HashSet<int>(); var buttons=new HashSet<int>();
+                    // Only a viewer that asked for them gets blocked-input notices; an older one would end the session on an unknown packet.
+                    bool notices=request.Control && request.Commands?.Contains(InputBlocks.Capability)==true; var blockNotices=new BlockNotices();
                     Task frames=Task.CompletedTask, watchdog=Task.CompletedTask;
                     var idle=new IdleClock(UnattendedIdleLimit,DateTimeOffset.UtcNow); bool idled=false;
                     // Session state is set only inside this try, so its finally always cancels the grant and clears it, even if "ready" cannot be sent.
@@ -200,8 +202,13 @@ public sealed class HostServer : IDisposable
                             }
                             if(p.Kind=="key") { if(p.Down) pressed.Add(p.Value); else pressed.Remove(p.Value); }
                             if(p.Kind=="button") { if(p.Down) buttons.Add(p.Value); else buttons.Remove(p.Value); }
-                            // Windows refuses input aimed at elevated windows or the secure desktop; drop that event, the session goes on.
-                            try { Desktop.Input(p,Volatile.Read(ref monitor)); } catch(InvalidOperationException) { }
+                            // Windows drops input aimed at administrator windows without an error, and refuses it on the secure desktop.
+                            // The event is still sent (the check can only see the target, not Windows' decision); the controller hears why.
+                            var block=notices?InputGuard.Check(p):(Block:InputBlock.None,Window:null);
+                            try { Desktop.Input(p,Volatile.Read(ref monitor)); }
+                            catch(InvalidOperationException) { if(InputBlocks.Checks(p)) block=(InputBlock.Protected,null); }
+                            if(notices && blockNotices.ShouldSend(block.Block,Environment.TickCount64))
+                                await connection.Send(new(InputBlocks.Kind,Text:block.Window,Value:(int)block.Block,Down:InputGuard.Elevated),stop.Token);
                         }
                     }
                     finally
