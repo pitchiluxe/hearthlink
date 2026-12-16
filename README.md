@@ -1,6 +1,8 @@
 # HearthLink
 
-Original Windows 11 remote desktop application for your own PCs. **Version 0.6.5 is an attended test build, not the complete requested release. Two-physical-PC acceptance is pending.** No fake devices or simulated sessions appear in the application.
+Original Windows 11 remote desktop application for your own PCs. **Version 0.6.6 is an attended test build, not the complete requested release. Two-physical-PC acceptance is pending.** No fake devices or simulated sessions appear in the application.
+
+Version 0.6.6 makes dragging on the remote PC reliable and reduces input lag. A drag that leaves the remote picture keeps following the pointer at the nearest edge instead of freezing, dragging a window to the top edge no longer opens the toolbar, and every button press gets exactly one release. Pointer moves are smaller and sent in one piece, the viewer paints each frame once, and the host no longer queries every display for each move. Mouse Back/Forward buttons and horizontal scrolling now reach the remote PC. The computer list checks all network PCs at once instead of one after another.
 
 Version 0.6.5 fixes the unresponsive **Commands (update host)** button. **Commands** now stays clickable during a live session: an older host shows instructions to update HearthLink on the remote PC, reopen it and reconnect; a view-only session explains how to reconnect with **Keyboard & mouse**. Compatible control sessions show the existing confirmed command menu. No commands are sent to incompatible hosts or from view-only sessions.
 
