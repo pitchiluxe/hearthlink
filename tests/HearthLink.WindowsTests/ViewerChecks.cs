@@ -97,6 +97,8 @@ static class ViewerChecks
         }
         finally {await window.OnUi(()=> {commandViewer.Close(); return true;}); commandHost.Dispose();}
 
+        await Drag(window,host,controller,check);
+
         bool ended=false;
         // Do not depend on or move the user's actual pointer: hovering intentionally keeps the notice open.
         var shown=await window.OnUi(()=> { var n=new SessionNotice("TECHNOBIZ-ASUS",true,()=>ended=true,TimeSpan.FromMilliseconds(300),()=>Point.Empty); n.Show(); return (Notice:n,Full:!n.Collapsed && n.Height>100); });
@@ -109,5 +111,43 @@ static class ViewerChecks
         bool expanded=await window.OnUi(()=> { notice.Expand(); return !notice.Collapsed && notice.Height>100; });
         await window.OnUi(()=> { notice.EndButton.PerformClick(); notice.CloseAfterSession(); return true; });
         check(expanded && ended,"the collapsed tab expands back to End session");
+    }
+    /// <summary>Drives the viewer's own mouse handlers (not the user's real pointer) through a drag that leaves the picture.</summary>
+    static async Task Drag(MainWindow window,IdentityStore host,IdentityStore controller,Action<bool,string> check)
+    {
+        var (end,hostEnd)=await FileChecks.Linked(host,controller);
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var viewer=await window.OnUi(()=> {var v=new Viewer(end,"drag",true,["test"],initialQuality:0) {ShowInTaskbar=false,Opacity=0}; v.Show(); return v;});
+        try
+        {
+            await hostEnd.Send(new("frame",Frame:new(Jpeg(1),64,48,0,1,100,100,10)),limit.Token);
+            while((await hostEnd.Read(limit.Token)).Kind!="presented") { }
+            var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+            var screen=(Control)typeof(Viewer).GetField("screen",flags)!.GetValue(viewer)!;
+            void Raise(string handler,MouseButtons button,Point at)=>typeof(Control).GetMethod(handler,flags)!.Invoke(screen,[new MouseEventArgs(button,1,at.X,at.Y,0)]);
+            await window.OnUi(()=>
+            {
+                var middle=new Point(screen.Width/2,screen.Height/2);
+                Raise("OnMouseDown",MouseButtons.Left,middle);
+                // Far past the right and bottom edges of the window, as when a drag overshoots.
+                Raise("OnMouseMove",MouseButtons.Left,new(screen.Width+400,screen.Height+400));
+                Raise("OnMouseUp",MouseButtons.Left,new(screen.Width+400,screen.Height+400));
+                // A release whose press never reached the other PC is not forwarded.
+                Raise("OnMouseUp",MouseButtons.Right,middle);
+                return true;
+            });
+            var seen=new List<Packet>();
+            using var quiet=new CancellationTokenSource(TimeSpan.FromMilliseconds(400));
+            try {while(true) {var p=await hostEnd.Read(quiet.Token); if(p.Kind is "move" or "button") seen.Add(p);}} catch(OperationCanceledException) { }
+            var press=seen.FindIndex(p=>p.Kind=="button" && p.Down);
+            var release=seen.FindIndex(p=>p.Kind=="button" && !p.Down);
+            var last=seen.Take(release<0?seen.Count:release).LastOrDefault(p=>p.Kind=="move");
+            check(press>0 && seen[press-1].Kind=="move" && seen[press].Value==1,"a drag starts with the pointer placed, then the left button down");
+            check(last!=null && last.X>=65000 && last.Y>=65000,"a drag past the picture's edge pins the remote pointer to that edge");
+            check(release>press && seen.Count(p=>p.Kind=="button")==2,"the drag ends with exactly one release, and a release with no press is not sent");
+        }
+        finally {await window.OnUi(()=> {viewer.Close(); return true;}); hostEnd.Dispose();}
+        check(Desktop.Normalize(0,0,1920)>=0 && Enumerable.Range(0,1920).All(x=>(int)((long)Desktop.Normalize(x,0,1920)*1920/65536)==x),"every host pixel maps to a pointer coordinate that lands on that pixel");
+        check(Desktop.Normalize(-1920,-1920,3840)<=17 && Desktop.Normalize(1919,-1920,3840)==65535-8,"pointer mapping works on displays left of the primary one");
     }
 }

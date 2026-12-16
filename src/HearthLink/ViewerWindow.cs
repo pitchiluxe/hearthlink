@@ -5,18 +5,64 @@ namespace HearthLink;
 public sealed class Viewer : Form
 {
     readonly Connection connection;
-    sealed class RemoteScreen : PictureBox
+    /// <summary>
+    /// Paints the newest frame scaled to fit. A plain control rather than a PictureBox: setting PictureBox.Image probes
+    /// every frame for animation, and its double buffer copies each full frame twice; both cost UI-thread time that
+    /// otherwise delays the mouse events of a drag.
+    /// </summary>
+    sealed class RemoteScreen : Control
     {
         public event Action<long>? Presented;
-        public RemoteScreen() {SetStyle(ControlStyles.Selectable|ControlStyles.OptimizedDoubleBuffer,true); TabStop=true;}
+        public event Action<int>? HorizontalWheel;
+        public Bitmap? Frame { get; private set; }
+        public RemoteScreen()
+        {
+            SetStyle(ControlStyles.Selectable|ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.Opaque,true);
+            SetStyle(ControlStyles.OptimizedDoubleBuffer,false);
+            TabStop=true;
+        }
         protected override bool IsInputKey(Keys keyData)=>true;
         /// <summary>
         /// Shows a decoded frame and reports it presented at once. Waiting for a paint would stall the session whenever the
         /// viewer is minimized or covered (Windows sends no paint then), and the host stops after <see cref="FrameWindow.StallLimit"/> without acknowledgements.
         /// </summary>
-        public void ShowFrame(Image image,long sequence) { var old=Image; Image=image; old?.Dispose(); Invalidate(); Presented?.Invoke(sequence); }
+        public void ShowFrame(Bitmap image,long sequence) { var old=Frame; Frame=image; old?.Dispose(); Invalidate(); Presented?.Invoke(sequence); }
+        public void ClearFrame() { Frame?.Dispose(); Frame=null; Invalidate(); }
+        /// <summary>Where the frame is drawn: as large as fits, centred, aspect kept.</summary>
+        public RectangleF ImageArea
+        {
+            get
+            {
+                if(Frame is not {} image || Width<1 || Height<1) return RectangleF.Empty;
+                float ratio=Math.Min((float)Width/image.Width,(float)Height/image.Height);
+                float width=image.Width*ratio,height=image.Height*ratio;
+                return new((Width-width)/2,(Height-height)/2,width,height);
+            }
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g=e.Graphics;
+            if(Frame is not {} image) {g.Clear(BackColor); return;}
+            var area=Rectangle.Round(ImageArea);
+            // Only the letterbox bars get the background, so the frame never flickers without a double buffer.
+            using(var bars=new Region(ClientRectangle)) {bars.Exclude(area); using var brush=new SolidBrush(BackColor); g.FillRegion(brush,bars);}
+            g.CompositingMode=System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+            g.CompositingQuality=System.Drawing.Drawing2D.CompositingQuality.HighSpeed;
+            g.PixelOffsetMode=System.Drawing.Drawing2D.PixelOffsetMode.Half;
+            g.InterpolationMode=area.Size==image.Size?System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor:System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+            g.DrawImage(image,area);
+        }
+        protected override void WndProc(ref Message m)
+        {
+            const int MouseHorizontalWheel=0x020E;
+            if(m.Msg==MouseHorizontalWheel) {HorizontalWheel?.Invoke((short)(((long)m.WParam>>16)&0xFFFF)); m.Result=1; return;}
+            base.WndProc(ref m);
+        }
     }
-    readonly RemoteScreen screen=new() {Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,BackColor=Color.Black};
+    readonly RemoteScreen screen=new() {Dock=DockStyle.Fill,BackColor=Color.Black};
+    // Remote buttons held down by this viewer, one bit per button number, so every press gets exactly one release.
+    int held;
+    int lastX=-1,lastY=-1;
     readonly Label commandNotice=new() {Dock=DockStyle.Bottom,Height=48,BackColor=Brand.Navy,ForeColor=Color.White,TextAlign=ContentAlignment.MiddleCenter,Visible=false};
     readonly Label status=new() {ForeColor=Color.White,AutoEllipsis=true,Width=310,Height=38,Padding=new(8)};
     readonly CancellationTokenSource stop=new();
@@ -133,15 +179,33 @@ public sealed class Viewer : Form
         Shown+=(_,_)=>ShowBar(TimeSpan.FromSeconds(3));
         screen.MouseMove+=(_,e)=>
         {
-            if(e.Y<=2) ShowBar(TimeSpan.FromSeconds(1));
-            if(Position(e.Location,out int x,out int y)) Post(new("move",X:x,Y:y));
+            // Not while dragging: pulling a remote window to the top edge (to snap or maximize it) must not open the toolbar.
+            if(held==0 && e.Y<=2) ShowBar(TimeSpan.FromSeconds(1));
+            // While a button is held the pointer may leave the picture (letterbox bars, or outside the window); the remote
+            // pointer then stays pinned to the nearest edge instead of freezing where the drag left the picture.
+            if(Position(e.Location,out int x,out int y,held!=0)) SendMove(x,y);
         };
-        screen.MouseDown+=(_,e)=> {screen.Focus(); if(!Position(e.Location,out int x,out int y)) return; Post(new("move",X:x,Y:y)); Post(new("button",Value:Button(e.Button),Down:true));};
-        screen.MouseUp+=(_,e)=>Post(new("button",Value:Button(e.Button)));
+        screen.MouseDown+=(_,e)=>
+        {
+            screen.Focus(); int button=Button(e.Button);
+            if(button==0 || !Position(e.Location,out int x,out int y)) return;
+            SendMove(x,y,true); held|=1<<button; Post(new("button",Value:button,Down:true));
+        };
+        screen.MouseUp+=(_,e)=>
+        {
+            int button=Button(e.Button);
+            // A press that began outside the picture never reached the other PC, so neither does its release.
+            if(button==0 || (held&(1<<button))==0) return;
+            if(Position(e.Location,out int x,out int y,true)) SendMove(x,y);
+            held&=~(1<<button); Post(new("button",Value:button));
+        };
+        // Losing mouse capture mid-drag (a dialog, another window) delivers no MouseUp: release what is still held.
+        screen.MouseCaptureChanged+=(_,_)=> {if(!screen.Capture && held!=0) BeginInvoke(()=> {if(!screen.Capture) ReleaseButtons();});};
         screen.MouseWheel+=(_,e)=>Post(new("wheel",Value:e.Delta));
-        KeyDown+=(_,e)=> {if(e.KeyCode==Keys.F12) {Post(new("release")); ActiveControl=disconnect; return;} if(ActiveControl!=screen) return; e.SuppressKeyPress=true; Post(new("key",Value:e.KeyValue,Down:true));};
+        screen.HorizontalWheel+=delta=>Post(new("hwheel",Value:delta));
+        KeyDown+=(_,e)=> {if(e.KeyCode==Keys.F12) {ReleaseAll(); ActiveControl=disconnect; return;} if(ActiveControl!=screen) return; e.SuppressKeyPress=true; Post(new("key",Value:e.KeyValue,Down:true));};
         KeyUp+=(_,e)=> {if(e.KeyCode==Keys.F12 || ActiveControl!=screen) return; e.SuppressKeyPress=true; Post(new("key",Value:e.KeyValue));};
-        screen.LostFocus+=(_,_)=>Post(new("release")); Deactivate+=(_,_)=>Post(new("release"));
+        screen.LostFocus+=(_,_)=>ReleaseAll(); Deactivate+=(_,_)=>ReleaseAll();
         screen.Presented+=sequence=>
         {
             lastFrameAt=DateTimeOffset.UtcNow;
@@ -156,7 +220,7 @@ public sealed class Viewer : Form
                 shownFrames=0; counter.Restart();
             }
         };
-        FormClosed+=(_,_)=> {closing=true; barTimer.Dispose(); transfers?.Cancel(); fileManager?.Close(); stop.Cancel(); Drop(); screen.Image?.Dispose(); screen.Image=null; SessionStateChanged?.Invoke();};
+        FormClosed+=(_,_)=> {closing=true; barTimer.Dispose(); transfers?.Cancel(); fileManager?.Close(); stop.Cancel(); Drop(); screen.ClearFrame(); SessionStateChanged?.Invoke();};
         Shown+=async(_,_)=>
         {
             var writing=Task.Run(WriteInput); await Task.Run(ReadFrames); stop.Cancel(); Drop();
@@ -287,19 +351,33 @@ public sealed class Viewer : Form
         barTimer.Start();
     }
     void PlaceBar()=>bar.Location=new(Math.Max(0,(ClientSize.Width-bar.Width)/2),0);
-    static int Button(MouseButtons button)=>button switch {MouseButtons.Left=>1,MouseButtons.Right=>2,MouseButtons.Middle=>3,_=>0};
-    bool Position(Point point,out int x,out int y)
+    static int Button(MouseButtons button)=>button switch {MouseButtons.Left=>1,MouseButtons.Right=>2,MouseButtons.Middle=>3,MouseButtons.XButton1=>4,MouseButtons.XButton2=>5,_=>0};
+    /// <summary>Maps a point on the screen control to 0–65535 across the remote display; with <paramref name="clamp"/>, points outside the picture go to its nearest edge.</summary>
+    bool Position(Point point,out int x,out int y,bool clamp=false)
     {
-        x=y=0; if(screen.Image==null) return false;
-        double ratio=Math.Min((double)screen.Width/screen.Image.Width,(double)screen.Height/screen.Image.Height);
-        double width=screen.Image.Width*ratio,height=screen.Image.Height*ratio;
-        double px=point.X-(screen.Width-width)/2,py=point.Y-(screen.Height-height)/2;
-        if(px<0 || py<0 || px>=width || py>=height) return false;
-        x=(int)(px*65535/width); y=(int)(py*65535/height); return true;
+        x=y=0; var area=screen.ImageArea;
+        if(area.Width<1 || area.Height<1) return false;
+        double px=point.X-area.X,py=point.Y-area.Y;
+        if(clamp) {px=Math.Clamp(px,0,area.Width-1); py=Math.Clamp(py,0,area.Height-1);}
+        else if(px<0 || py<0 || px>=area.Width || py>=area.Height) return false;
+        x=(int)(px*65535/area.Width); y=(int)(py*65535/area.Height); return true;
     }
+    /// <summary>Sends pointer motion; a repeat of the last position is skipped, so an idle hover sends nothing.</summary>
+    void SendMove(int x,int y,bool always=false)
+    {
+        if(!always && x==lastX && y==lastY) return;
+        lastX=x; lastY=y; Post(new("move",X:x,Y:y));
+    }
+    void ReleaseButtons()
+    {
+        for(int button=1;button<=5;button++) if((held&(1<<button))!=0) Post(new("button",Value:button));
+        held=0;
+    }
+    /// <summary>Lets go of every key and button at the other PC, so nothing stays stuck down when this window loses focus.</summary>
+    void ReleaseAll() {held=0; Post(new("release"));}
     void Post(Packet packet)
     {
-        if(stop.IsCancellationRequested || (!control && packet.Kind is "key" or "move" or "button" or "wheel" or "release" or "session-command")) return;
+        if(stop.IsCancellationRequested || (!control && packet.Kind is "key" or "move" or "button" or "wheel" or "hwheel" or "release" or "session-command")) return;
         if(!outbound.Post(packet)) {stop.Cancel(); Drop(); Lose("The connection to the other PC stopped responding.");}
     }
     async Task WriteInput()

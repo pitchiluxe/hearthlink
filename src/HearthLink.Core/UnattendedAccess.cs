@@ -11,7 +11,7 @@ public static class UnattendedAccess
     /// <summary>True only when the switch is on and <paramref name="fingerprint"/> is an exact paired controller.</summary>
     public static bool SkipsApproval(bool switchOn,TrustBook controllers,string fingerprint)=>switchOn && fingerprint.Length>0 && controllers.Contains(fingerprint);
     /// <summary>Packets a person at the controller sends on purpose. Frame acknowledgements are automatic and never keep a session alive.</summary>
-    public static bool IsActivity(string kind)=>kind is "key" or "move" or "button" or "wheel" or "release" or "monitor" or "profile";
+    public static bool IsActivity(string kind)=>kind is "key" or "move" or "button" or "wheel" or "hwheel" or "release" or "monitor" or "profile";
 }
 /// <summary>Tracks the last controller input of a session; thread-safe.</summary>
 public sealed class IdleClock

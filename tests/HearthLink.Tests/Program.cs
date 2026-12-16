@@ -33,6 +33,20 @@ using var stream = new MemoryStream();
 await Wire.Write(stream, new Packet("hello", Text:"actual message"));
 stream.Position=0;
 Check((await Wire.Read(stream)).Text == "actual message", "framing round trip");
+{
+    using var moves=new MemoryStream();
+    await Wire.Write(moves,new Packet("move",X:65535,Y:0));
+    await Wire.Write(moves,new Packet("button",Value:1,Down:true));
+    Check(moves.Length<80,"pointer packets leave out default fields, so a drag sends small messages");
+    moves.Position=0;
+    var move=await Wire.Read(moves); var press=await Wire.Read(moves);
+    Check(move.Kind=="move" && move.X==65535 && move.Y==0 && move.Text==null && !move.Down && press.Value==1 && press.Down,"compact packets read back with every omitted field at its default");
+    // What an older peer writes: every field present.
+    byte[] legacy=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new Packet("wheel",Value:-120));
+    byte[] framed=new byte[4+legacy.Length]; BinaryPrimitives.WriteInt32BigEndian(framed,legacy.Length); legacy.CopyTo(framed,4);
+    Check((await Wire.Read(new MemoryStream(framed))).Value==-120,"packets from older peers with every field still read");
+}
+Check(UnattendedAccess.IsActivity("hwheel"),"horizontal scrolling counts as controller activity");
 using var malformed = new MemoryStream(new byte[4]);
 bool rejected=false;
 try { await Wire.Read(malformed); } catch(InvalidDataException) { rejected=true; }

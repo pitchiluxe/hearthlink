@@ -519,23 +519,16 @@ public sealed partial class MainWindow : Form
             if(navigationLifetime.IsCancellationRequested) return;
             relayCheck=all.Length==0?"No paired computers to check":relayOk?"Relay status check succeeded":"Relay status unavailable — check internet access";
             if(relayOk && all.Length>0) lastSuccessfulCheck=DateTimeOffset.Now;
-            foreach(var host in all)
+            // All network checks run at once: one unreachable PC (up to 5 s to connect, more to handshake) used to hold up every PC after it.
+            // Started from the UI thread, so each check still resumes here and trust updates stay on this thread.
+            var checks=all.Select(host=>relayed.Contains(host.Fingerprint) || host.Address.Length==0?Task.FromResult<string?>(null):ProbeNetwork(host)).ToArray();
+            var found=await Task.WhenAll(checks);
+            for(int i=0;i<all.Length;i++)
             {
+                var host=all[i];
                 string state=relayOk?"Offline":"Status unavailable"; DateTimeOffset? seen=host.LastSeen;
                 if(relayed.Contains(host.Fingerprint)) { state="Online"; seen=DateTimeOffset.UtcNow; }
-                else if(host.Address.Length>0)
-                {
-                    try
-                    {
-                        using var c=await Connection.Connect(host.Address,identity,host.Fingerprint);
-                        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                        var reply=await c.Probe(identity,timeout.Token);
-                        if(reply.Kind=="online") { state="Online (network)"; seen=DateTimeOffset.UtcNow; }
-                        else state="Trust revoked";
-                    }
-                    catch(AuthenticationException) { state="Identity mismatch"; }
-                    catch(Exception e) when(e is IOException or System.Net.Sockets.SocketException or OperationCanceledException) { }
-                }
+                else if(found[i] is {} network) { state=network; if(network=="Online (network)") seen=DateTimeOffset.UtcNow; }
                 int index=identity.Config.Hosts.FindIndex(p=>p.Fingerprint==host.Fingerprint && p.Address==host.Address);
                 if(navigationLifetime.IsCancellationRequested) return;
                 if(index<0) continue;
@@ -552,6 +545,19 @@ public sealed partial class MainWindow : Form
         }
         catch(Exception e) when(e is IOException or UnauthorizedAccessException) { connectionProgress.Text="Could not save status. Check free disk space and folder access."; }
         finally { polling=false; }
+    }
+    /// <summary>Checks a paired PC on the local network: its state, or null when it could not be reached.</summary>
+    async Task<string?> ProbeNetwork(Peer host)
+    {
+        try
+        {
+            using var c=await Connection.Connect(host.Address,identity,host.Fingerprint);
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var reply=await c.Probe(identity,timeout.Token);
+            return reply.Kind=="online"?"Online (network)":"Trust revoked";
+        }
+        catch(AuthenticationException) { return "Identity mismatch"; }
+        catch(Exception e) when(e is IOException or System.Net.Sockets.SocketException or OperationCanceledException or InvalidDataException or System.Text.Json.JsonException) { return null; }
     }
     string? Prompt(string label)
     {

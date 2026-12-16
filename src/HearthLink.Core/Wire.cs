@@ -39,11 +39,17 @@ public static class Wire
             await stream.WriteAsync(videoHeader,token).ConfigureAwait(false);
             await stream.WriteAsync(frame.Jpeg,token).ConfigureAwait(false); return;
         }
-        byte[] data=JsonSerializer.SerializeToUtf8Bytes(packet);
+        byte[] data=JsonSerializer.SerializeToUtf8Bytes(packet,Compact);
         if(data.Length>MaxLength) throw new InvalidDataException("Frame too large.");
-        byte[] header=new byte[4]; BinaryPrimitives.WriteInt32BigEndian(header,data.Length);
-        await stream.WriteAsync(header,token).ConfigureAwait(false); await stream.WriteAsync(data,token).ConfigureAwait(false);
+        // Length and body in one write: one TLS record, and one relay message, per pointer move instead of two.
+        byte[] message=new byte[4+data.Length]; BinaryPrimitives.WriteInt32BigEndian(message,data.Length); data.CopyTo(message,4);
+        await stream.WriteAsync(message,token).ConfigureAwait(false);
     }
+    /// <summary>
+    /// Leaves out fields at their defaults: a pointer move shrinks from about 170 bytes to about 30. Readers fill missing
+    /// fields with the same defaults, so older peers read these packets unchanged.
+    /// </summary>
+    static readonly JsonSerializerOptions Compact=new() {DefaultIgnoreCondition=JsonIgnoreCondition.WhenWritingDefault};
     public static async Task<Packet> Read(Stream stream,CancellationToken token=default)
     {
         byte[] header=new byte[4]; await stream.ReadExactlyAsync(header,token).ConfigureAwait(false);
