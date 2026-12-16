@@ -140,7 +140,7 @@ public sealed class HostServer : IDisposable
                             }
                             catch(OperationCanceledException) { }
                         });
-                        await connection.Send(new("ready",Value:Wire.ProtocolVersion,Code:request.Control?grant.Token:null,Monitors:Screen.AllScreens.Select((s,i)=>$"{i+1}: {s.Bounds.Width} × {s.Bounds.Height}").ToArray(),Commands:["session-command"]),stop.Token);
+                        await connection.Send(new("ready",Value:Wire.ProtocolVersion,Code:request.Control?grant.Token:null,Monitors:Screen.AllScreens.Select((s,i)=>$"{i+1}: {s.Bounds.Width} × {s.Bounds.Height}").ToArray(),Commands:["session-command",FileConflicts.Capability]),stop.Token);
                         frames=Task.Run(async()=>
                         {
                             try

@@ -86,6 +86,7 @@ public sealed class Viewer : Form
     readonly Panel lost=new() {Visible=false,BackColor=Brand.Navy,Size=new(480,150),Padding=new(16)};
     readonly Label lostText=new() {Dock=DockStyle.Fill,ForeColor=Color.White,TextAlign=ContentAlignment.MiddleCenter};
     readonly Func<CancellationToken,Task<Connection>>? filesFactory;
+    readonly TransferOptions? transferRules;
     readonly Action<TransferStrip>? observeTransfer;
     readonly AiRuntime? ai;
     readonly PerformanceAgent? performance;
@@ -100,9 +101,9 @@ public sealed class Viewer : Form
     public bool SessionActive=>!stop.IsCancellationRequested && !closing && !sessionLost;
     [System.ComponentModel.Browsable(false)]
     public bool CanTransfer=>SessionActive && control && filesFactory!=null;
-    public Viewer(Connection c,string name,bool allowControl,string[] monitors,string route="relay",Func<CancellationToken,Task<Connection>>? openFiles=null,Func<Task>? reconnect=null,Action<TransferStrip>? observeTransfers=null,int initialQuality=2,AiRuntime? aiRuntime=null,bool supportsCommands=false)
+    public Viewer(Connection c,string name,bool allowControl,string[] monitors,string route="relay",Func<CancellationToken,Task<Connection>>? openFiles=null,Func<Task>? reconnect=null,Action<TransferStrip>? observeTransfers=null,int initialQuality=2,AiRuntime? aiRuntime=null,bool supportsCommands=false,TransferOptions? transferOptions=null)
     {
-        connection=c; control=allowControl; commandsSupported=supportsCommands;
+        connection=c; control=allowControl; commandsSupported=supportsCommands; transferRules=transferOptions;
         filesFactory=openFiles; observeTransfer=observeTransfers;
         ai=aiRuntime;
         if(ai!=null)
@@ -128,7 +129,7 @@ public sealed class Viewer : Form
         bar.Controls.AddRange([displays,profile,CommandMenu()]);
         if(control && openFiles!=null)
         {
-            var strip=transfers=new TransferStrip(openFiles);
+            var strip=transfers=new TransferStrip(openFiles,transferOptions);
             observeTransfers?.Invoke(strip);
             var send=Brand.Style(new Button {Text="Send files",AutoSize=true});
             send.Click+=async(_,_)=>
@@ -272,7 +273,7 @@ public sealed class Viewer : Form
     {
         if(!CanTransfer) return;
         if(fileManager is {IsDisposed:false}) {fileManager.Activate(); return;}
-        fileManager=new FileManagerWindow(Text["HearthLink • ".Length..],filesFactory!,observeTransfer,ai);
+        fileManager=new FileManagerWindow(Text["HearthLink • ".Length..],filesFactory!,observeTransfer,ai,transferRules);
         fileManager.FormClosed+=(_,_)=>fileManager=null;
         fileManager.Show(this);
     }

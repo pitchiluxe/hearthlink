@@ -212,14 +212,14 @@ public sealed class FileManagerWindow : Form
     FilePane active;
     /// <summary>Starts the last copy again with more names left out, for the helper's "copy again without node_modules".</summary>
     Func<IReadOnlyCollection<string>,Task>? again;
-    public FileManagerWindow(string remoteName,Func<CancellationToken,Task<Connection>> openFiles,Action<TransferStrip>? observeTransfers=null,AiRuntime? ai=null)
+    public FileManagerWindow(string remoteName,Func<CancellationToken,Task<Connection>> openFiles,Action<TransferStrip>? observeTransfers=null,AiRuntime? ai=null,TransferOptions? transferOptions=null)
     {
         Text="HearthLink • File transfer • "+remoteName; ClientSize=new(1240,760); MinimumSize=new(900,520); Icon=Brand.AppIcon; Font=new("Segoe UI",10); BackColor=Brand.Canvas; KeyPreview=true; StartPosition=FormStartPosition.CenterParent;
         remoteFiles=new RemoteFiles(openFiles,lifetime.Token);
         local=new FilePane("Local • "+Environment.MachineName,new LocalFiles());
         remote=new FilePane("Remote • "+remoteName,remoteFiles);
         active=local;
-        transfers=new TransferStrip(openFiles);
+        transfers=new TransferStrip(openFiles,transferOptions);
         observeTransfers?.Invoke(transfers);
         transfers.Finished+=async()=> { await local.ReloadAll(); await remote.ReloadAll(); };
         assistant=new AssistantPanel(Describe,(answer,request)=>TransferAssistant.ReadPlan(answer,local.Entries,remote.Entries,request,Names(local)),Run,plan=>TransferAssistant.Explain(plan,local.Folder,remote.Folder),ai);

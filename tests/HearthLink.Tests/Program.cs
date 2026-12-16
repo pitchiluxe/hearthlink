@@ -47,6 +47,13 @@ Check((await Wire.Read(stream)).Text == "actual message", "framing round trip");
     Check((await Wire.Read(new MemoryStream(framed))).Value==-120,"packets from older peers with every field still read");
 }
 Check(UnattendedAccess.IsActivity("hwheel"),"horizontal scrolling counts as controller activity");
+{
+    var taken=new HashSet<string>(StringComparer.OrdinalIgnoreCase) {@"C:\in\report.pdf",@"C:\in\report (2).pdf"};
+    Check(FileConflicts.FreeName(@"C:\in\report.pdf",taken.Contains)==@"C:\in\report (3).pdf" && FileConflicts.FreeName(@"C:\in\new.pdf",taken.Contains)==@"C:\in\new.pdf","Keep both picks the first free numbered name, as Windows does");
+    Check(FileConflicts.Decided(0) && FileConflicts.Decided(1) && FileConflicts.Decided(2) && !FileConflicts.Decided(3) && !FileConflicts.Decided(9),"only Replace, Skip and Keep both settle a same-named file");
+    Check((int)FileConflict.Replace==0,"an older controller's put (no choice sent) still means replace");
+    Check(FileConflicts.Choices[0]==FileConflict.Ask && new HashSet<FileConflict>(FileConflicts.Choices).Count==4,"settings offer Ask first and every choice once");
+}
 using var malformed = new MemoryStream(new byte[4]);
 bool rejected=false;
 try { await Wire.Read(malformed); } catch(InvalidDataException) { rejected=true; }

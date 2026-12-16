@@ -39,10 +39,13 @@ public static class FileLink
         if(reply.Kind!="file-ack") throw new InvalidDataException(reply.Kind=="denied"?reply.Text??"The other PC stopped the transfer.":"Unexpected reply during a file transfer.");
         return reply.Sequence;
     }
-    /// <summary>Receives into <paramref name="destination"/> through a temp file, replacing a file already there; nothing changes unless length and SHA-256 match.</summary>
-    public static async Task<string> Receive(Connection c,string destination,long length,IProgress<long>? progress,CancellationToken token)
+    /// <summary>
+    /// Receives into <paramref name="destination"/> through a temp file; nothing changes unless length and SHA-256 match. With
+    /// <paramref name="overwrite"/> false, a file that appears there meanwhile is left alone and the copy fails instead.
+    /// </summary>
+    public static async Task<string> Receive(Connection c,string destination,long length,IProgress<long>? progress,CancellationToken token,bool overwrite=true)
     {
-        await using var receiver=new FileReceiver(destination,length,Guid.NewGuid(),true);
+        await using var receiver=new FileReceiver(destination,length,Guid.NewGuid(),overwrite);
         Guid? id=null; long acked=0;
         while(receiver.Received<length)
         {
@@ -164,9 +167,23 @@ public sealed class FileHost(string receiveFolder,Func<string,long>? freeSpace=n
         long free=(freeSpace??FileLink.FreeSpace)(root);
         if(length>free) { await c.Send(Denied($"Not enough free space on the other PC: needs {FilePane.SizeText(length)}, has {FilePane.SizeText(free)}."),token); return; }
         if(Directory.Exists(target)) { await c.Send(Denied("A folder with that file's name is in the way on the other PC."),token); return; }
+        // Value says what to do with a same-named file. 0, what older controllers send, replaces it as they always did.
+        int mode=FileConflicts.Decided(request.Value) || request.Value==(int)FileConflict.Ask?request.Value:(int)FileConflict.Replace;
+        if(File.Exists(target) && mode!=(int)FileConflict.Replace)
+        {
+            if(mode==(int)FileConflict.Ask)
+            {
+                await c.Send(new("exists",Name:Path.GetRelativePath(root,target),Sequence:new FileInfo(target).Length),token);
+                var answer=await c.Read(token);
+                if(answer.Kind!="resolve" || !FileConflicts.Decided(answer.Value)) throw new InvalidDataException("Expected a decision about the existing file.");
+                mode=answer.Value;
+            }
+            if(mode==(int)FileConflict.Skip) { await c.Send(new("skipped",Name:Path.GetRelativePath(root,target)),token); return; }
+            if(mode==(int)FileConflict.KeepBoth) target=FileConflicts.FreeName(target);
+        }
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         await c.Send(new("go"),token);
-        string saved=await FileLink.Receive(c,target,length,null,token);
+        string saved=await FileLink.Receive(c,target,length,null,token,mode==(int)FileConflict.Replace);
         await c.Send(new("saved",Name:Path.GetRelativePath(root,saved)),token);
     }
 }
@@ -191,9 +208,21 @@ public sealed class FileClient(Connection c,Func<string,long>? freeSpace=null) :
         }
         return (reply.Text??"",entries,reply.Code==null?[]:FileNames.DecodeDrives(reply.Code));
     }
-    /// <summary>Copies a host file into <paramref name="localFolder"/>, replacing a file of the same name; returns the saved path.</summary>
-    public async Task<string> Get(string remotePath,string localFolder,IProgress<long>? progress,CancellationToken token)
+    /// <summary>
+    /// Copies a host file into <paramref name="localFolder"/>; returns the saved path, or null when a same-named file there
+    /// was kept (Skip). <paramref name="mode"/> decides about such a file; Ask calls <paramref name="resolve"/>.
+    /// </summary>
+    public async Task<string?> Get(string remotePath,string localFolder,IProgress<long>? progress,CancellationToken token,
+        FileConflict mode=FileConflict.Replace,Func<ConflictQuestion,CancellationToken,Task<FileConflict>>? resolve=null,long incomingSize=-1)
     {
+        // Decided before asking for the file: once the host starts sending, the connection cannot be stopped cleanly.
+        string name=Path.GetFileName(remotePath), destination=Path.Combine(localFolder,name);
+        if(FilePolicy.ValidName(name) && File.Exists(destination) && mode!=FileConflict.Replace)
+        {
+            if(mode==FileConflict.Ask) mode=resolve==null?FileConflict.Skip:await resolve(new(name,new FileInfo(destination).Length,incomingSize,false),token);
+            if(mode==FileConflict.Skip) return null;
+            if(mode==FileConflict.KeepBoth) destination=FileConflicts.FreeName(destination);
+        }
         await c.Send(new("get",Text:remotePath),token);
         var reply=Expect(await c.Read(token),"file");
         // Same-named files are replaced, so only the name that was asked for may be written; the other PC cannot pick another.
@@ -206,9 +235,8 @@ public sealed class FileClient(Connection c,Func<string,long>? freeSpace=null) :
             c.Dispose();
             throw new InvalidOperationException($"Not enough free space on this PC: needs {FilePane.SizeText(reply.Sequence)}, has {FilePane.SizeText(free)}.");
         }
-        string destination=Path.Combine(localFolder,reply.Name!);
         if(Directory.Exists(destination)) { c.Dispose(); throw new InvalidOperationException($"A folder named {reply.Name} is in the way on this PC."); }
-        return await FileLink.Receive(c,destination,reply.Sequence,progress,token);
+        return await FileLink.Receive(c,destination,reply.Sequence,progress,token,mode==FileConflict.Replace);
     }
     /// <summary>Creates a folder in the host's receive folder; an existing one is reused. Returns the folder's path relative to the receive folder.</summary>
     public async Task<string> Folder(string relative,CancellationToken token,string? remoteFolder=null)
@@ -216,12 +244,29 @@ public sealed class FileClient(Connection c,Func<string,long>? freeSpace=null) :
         await c.Send(new("folder",Name:relative,Text:remoteFolder),token);
         return Expect(await c.Read(token),"folder-ok").Name??"";
     }
-    /// <summary>Sends a local file to the host's receive folder, optionally to a path inside a folder made with <see cref="Folder"/>; returns the relative name it was saved under.</summary>
-    public async Task<string> Put(string localPath,IProgress<long>? progress,CancellationToken token,string? remoteName=null,string? remoteFolder=null)
+    /// <summary>
+    /// Sends a local file to the host's receive folder, optionally to a path inside a folder made with <see cref="Folder"/>;
+    /// returns the relative name it was saved under, or null when the host kept a same-named file (Skip).
+    /// <paramref name="mode"/> decides about such a file; with Ask the host asks back and <paramref name="resolve"/> answers.
+    /// Hosts before 0.6.7 ignore the mode and replace.
+    /// </summary>
+    public async Task<string?> Put(string localPath,IProgress<long>? progress,CancellationToken token,string? remoteName=null,string? remoteFolder=null,
+        FileConflict mode=FileConflict.Replace,Func<ConflictQuestion,CancellationToken,Task<FileConflict>>? resolve=null)
     {
         await using var stream=new FileStream(localPath,FileMode.Open,FileAccess.Read,FileShare.Read,FilePolicy.ChunkBytes,FileOptions.Asynchronous|FileOptions.SequentialScan);
-        await c.Send(new("put",Name:remoteName??Path.GetFileName(localPath),Sequence:stream.Length,Text:remoteFolder),token);
-        Expect(await c.Read(token),"go");
+        if(mode==FileConflict.Ask && resolve==null) mode=FileConflict.Skip;
+        await c.Send(new("put",Name:remoteName??Path.GetFileName(localPath),Sequence:stream.Length,Text:remoteFolder,Value:(int)mode),token);
+        var reply=await c.Read(token);
+        if(reply.Kind=="exists")
+        {
+            if(mode!=FileConflict.Ask) throw new InvalidDataException("The other PC asked about a file it was told how to handle.");
+            var choice=await resolve!(new(Path.GetFileName(reply.Name??remoteName??localPath),reply.Sequence,stream.Length,true),token);
+            if(!FileConflicts.Decided((int)choice)) choice=FileConflict.Skip;
+            await c.Send(new("resolve",Value:(int)choice),token);
+            reply=await c.Read(token);
+        }
+        if(reply.Kind=="skipped") return null;
+        Expect(reply,"go");
         await FileLink.Send(c,stream,stream.Length,progress,token);
         return Expect(await c.Read(token),"saved").Name??"";
     }

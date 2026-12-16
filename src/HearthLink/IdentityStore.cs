@@ -16,6 +16,8 @@ public sealed class Settings
     public bool DefaultControl {get;set;}=true;
     public int DefaultQuality {get;set;}=2;
     public int QualityDefaultsVersion {get;set;}
+    /// <summary>What copies do with a same-named file at the destination. Ask by default, so nothing is replaced without the user choosing.</summary>
+    public FileConflict ConflictPolicy {get;set;}=FileConflict.Ask;
     public List<string> Favorites {get;set;}=[];
     public AiOptions Ai {get;set;}=new();
     public TrustBook Controllers { get; set; }=new();

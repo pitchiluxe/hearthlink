@@ -66,7 +66,7 @@ static class FileChecks
         check(ready.Kind=="ready" && token.Length==64,"control session offers a file grant");
         using(var wrong=await Files(host,controller,new string('0',64))) check((await wrong.Read(limit.Token)).Kind=="denied","wrong token is denied");
         var files=new FileClient(await Files(host,controller,token));
-        string saved=await files.Put(sent,null,limit.Token);
+        string? saved=await files.Put(sent,null,limit.Token);
         check(saved=="handover.zip" && File.ReadAllBytes(Path.Combine(receive,"handover.zip")).SequenceEqual(data),"files connection with the grant puts a file");
         await session.Send(new("disconnect"));
         bool closed=false;
@@ -104,6 +104,24 @@ static class FileChecks
         await (await window.OnUi(()=>strip.Get([(Path.Combine(far,"Trip"),true,0L)],back)));
         check(Same(tree,Path.Combine(back,"Trip")) && !Directory.Exists(Path.Combine(back,"Trip (2)")) && File.ReadAllText(Path.Combine(back,"loose.txt"))=="x","copy to the local pane recreates remote folder trees in its folder and a second copy replaces the first");
         await window.OnUi(()=> { strip.Dispose(); return true; });
+
+        // Ask through the strip itself, as the File transfer window does: one answer with "for all" covers the whole batch.
+        var questions=new List<ConflictQuestion>();
+        var asking=await window.OnUi(()=>new TransferStrip(Open,new(()=>FileConflict.Ask)) {Ask=q=> {questions.Add(q); return new ConflictAnswer(FileConflict.KeepBoth,true);}});
+        await (await window.OnUi(()=>asking.Send([tree],far)));
+        check(questions.Count==1 && File.Exists(Path.Combine(far,"Trip","cover (2).jpg")) && File.Exists(Path.Combine(far,"Trip","Day 1","beach (2).jpg")) && File.ReadAllText(Path.Combine(far,"Trip","cover.jpg"))=="cover","one Keep both answer for all keeps every same-named file in a folder copy");
+        var summary=await window.OnUi(()=>asking.Controls.OfType<Label>().First().Text);
+        check(summary.Contains("2 saved as numbered copies"),"the finished transfer says how many files were saved as numbered copies");
+        var cancelling=await window.OnUi(()=>new TransferStrip(Open,new(()=>FileConflict.Ask)) {Ask=_=>null});
+        File.WriteAllText(Path.Combine(tree,"cover.jpg"),"changed cover");
+        await (await window.OnUi(()=>cancelling.Send([tree],far)));
+        check(File.ReadAllText(Path.Combine(far,"Trip","cover.jpg"))=="cover" && await window.OnUi(()=>cancelling.Controls.OfType<Label>().First().Text.StartsWith("Transfer stopped")),"Cancel transfer in the question stops the copy and replaces nothing");
+        bool warned=false;
+        var older=await window.OnUi(()=>new TransferStrip(Open,new(()=>FileConflict.Skip,false)) {ConfirmReplaceOnOlderHost=()=> {warned=true; return false;}});
+        await (await window.OnUi(()=>older.Send([tree],far)));
+        check(warned && File.ReadAllText(Path.Combine(far,"Trip","cover.jpg"))=="cover","sending to an older host that always replaces asks first, and declining sends nothing");
+        File.WriteAllText(Path.Combine(tree,"cover.jpg"),"cover");
+        await window.OnUi(()=> { asking.Dispose(); cancelling.Dispose(); older.Dispose(); return true; });
     }
     /// <summary>The remote pane's connection dropped while idle (the relay closes silent WebSockets): the next folder still opens.</summary>
     public static async Task RunReconnect(IdentityStore host,IdentityStore controller,string root,Action<bool,string> check)
@@ -189,28 +207,58 @@ static class FileChecks
             using(client)
             {
                 string sent=Path.Combine(source,"report.pdf"); byte[] data=RandomFile(sent,3*1024*1024);
-                long reported=0; string saved=await client.Put(sent,new Progress(v=>reported=v),lifetime.Token);
+                long reported=0; string? saved=await client.Put(sent,new Progress(v=>reported=v),lifetime.Token);
                 check(saved=="report.pdf" && File.ReadAllBytes(Path.Combine(receive,"report.pdf")).SequenceEqual(data) && reported==data.Length,"put saves into the receive folder");
                 data=RandomFile(sent,1024*1024+7);
-                string again=await client.Put(sent,null,lifetime.Token);
+                string? again=await client.Put(sent,null,lifetime.Token);
                 check(again=="report.pdf" && !File.Exists(Path.Combine(receive,"report (2).pdf")) && File.ReadAllBytes(Path.Combine(receive,"report.pdf")).SequenceEqual(data),"put replaces a file of the same name");
 
                 string top=await client.Folder("Album",lifetime.Token), duplicate=await client.Folder("Album",lifetime.Token);
                 check(top=="Album" && duplicate=="Album" && !Directory.Exists(Path.Combine(receive,"Album (2)")),"a sent folder merges into an existing one");
                 string nested=await client.Folder("Album\\2026\\Empty",lifetime.Token);
-                string inFolder=await client.Put(sent,null,lifetime.Token,"Album\\2026\\report.pdf");
+                string? inFolder=await client.Put(sent,null,lifetime.Token,"Album\\2026\\report.pdf");
                 check(nested=="Album\\2026\\Empty" && Directory.Exists(Path.Combine(receive,"Album","2026","Empty")) && inFolder=="Album\\2026\\report.pdf" && File.ReadAllBytes(Path.Combine(receive,"Album","2026","report.pdf")).SequenceEqual(data),"files and empty subfolders keep their place inside a sent folder");
                 string chosen=Path.Combine(root,"chosen-folder"); Directory.CreateDirectory(chosen);
-                string intoChosen=await client.Put(sent,null,lifetime.Token,null,chosen), intoChosenAgain=await client.Put(sent,null,lifetime.Token,null,chosen);
+                string? intoChosen=await client.Put(sent,null,lifetime.Token,null,chosen), intoChosenAgain=await client.Put(sent,null,lifetime.Token,null,chosen);
                 string chosenAlbum=await client.Folder("Album",lifetime.Token,chosen);
                 check(intoChosen=="report.pdf" && intoChosenAgain=="report.pdf" && !File.Exists(Path.Combine(chosen,"report (2).pdf")) && File.ReadAllBytes(Path.Combine(chosen,"report.pdf")).SequenceEqual(data) && chosenAlbum=="Album" && Directory.Exists(Path.Combine(chosen,"Album")),"put and folder go into a chosen host folder, replacing same-named files");
+                {
+                    // Same-named files: the controller chooses, the host obeys, and nothing is replaced unless chosen.
+                    string newer=Path.Combine(root,"newer"); Directory.CreateDirectory(newer);
+                    string fresh=Path.Combine(newer,"report.pdf"); byte[] freshData=RandomFile(fresh,300*1024+3);
+                    string existing=Path.Combine(chosen,"report.pdf");
+                    string? kept=await client.Put(fresh,null,lifetime.Token,null,chosen,FileConflict.Skip);
+                    check(kept==null && File.ReadAllBytes(existing).SequenceEqual(data),"Skip leaves the host's same-named file untouched");
+                    string? both=await client.Put(fresh,null,lifetime.Token,null,chosen,FileConflict.KeepBoth);
+                    check(both=="report (2).pdf" && File.ReadAllBytes(existing).SequenceEqual(data) && File.ReadAllBytes(Path.Combine(chosen,"report (2).pdf")).SequenceEqual(freshData),"Keep both saves the sent file as a numbered copy beside the original");
+                    var asked=new List<ConflictQuestion>();
+                    Task<FileConflict> Answer(FileConflict choice,ConflictQuestion q) {asked.Add(q); return Task.FromResult(choice);}
+                    string? declined=await client.Put(fresh,null,lifetime.Token,null,chosen,FileConflict.Ask,(q,_)=>Answer(FileConflict.Skip,q));
+                    check(declined==null && asked.Count==1 && asked[0] is {Name:"report.pdf",OnOtherPc:true} && asked[0].ExistingSize==data.Length && asked[0].IncomingSize==freshData.Length && File.ReadAllBytes(existing).SequenceEqual(data),"Ask shows the existing and incoming sizes, and answering Skip keeps the original");
+                    string? replaced=await client.Put(fresh,null,lifetime.Token,null,chosen,FileConflict.Ask,(q,_)=>Answer(FileConflict.Replace,q));
+                    check(replaced=="report.pdf" && File.ReadAllBytes(existing).SequenceEqual(freshData),"answering Replace replaces the host's file");
+                    asked.Clear();
+                    string? unasked=await client.Put(fresh,null,lifetime.Token,"brand-new.pdf",chosen,FileConflict.Ask,(q,_)=>Answer(FileConflict.Skip,q));
+                    check(unasked=="brand-new.pdf" && asked.Count==0,"a file with no same-named file at the destination is copied without a question");
+                    File.WriteAllBytes(existing,data);
+                }
                 bool relativeBase=false, missingBase=false;
                 try { await client.Put(sent,null,lifetime.Token,null,"chosen-folder"); } catch(InvalidOperationException) { relativeBase=true; }
                 try { await client.Put(sent,null,lifetime.Token,null,Path.Combine(root,"no-such-folder")); } catch(InvalidOperationException) { missingBase=true; }
                 check(relativeBase && missingBase && !Directory.Exists(Path.Combine(root,"no-such-folder")),"a chosen host folder must be an existing absolute folder");
                 string hostFile=Path.Combine(source,"photo.jpg"); byte[] photo=RandomFile(hostFile,2*1024*1024+512*1024);
-                string got=await client.Get(hostFile,local,null,lifetime.Token);
-                check(got==Path.Combine(local,"photo.jpg") && File.ReadAllBytes(got).SequenceEqual(photo),"get copies a host file");
+                string? got=await client.Get(hostFile,local,null,lifetime.Token);
+                check(got==Path.Combine(local,"photo.jpg") && File.ReadAllBytes(got!).SequenceEqual(photo),"get copies a host file");
+                {
+                    string mine=Path.Combine(local,"photo.jpg"); File.WriteAllText(mine,"my own photo");
+                    string? skippedGet=await client.Get(hostFile,local,null,lifetime.Token,FileConflict.Skip);
+                    check(skippedGet==null && File.ReadAllText(mine)=="my own photo","Skip keeps this PC's same-named file and asks the host for nothing");
+                    string? bothGet=await client.Get(hostFile,local,null,lifetime.Token,FileConflict.KeepBoth);
+                    check(bothGet==Path.Combine(local,"photo (2).jpg") && File.ReadAllBytes(bothGet!).SequenceEqual(photo) && File.ReadAllText(mine)=="my own photo","Keep both saves a got file as a numbered copy on this PC");
+                    ConflictQuestion? question=null;
+                    string? askedGet=await client.Get(hostFile,local,null,lifetime.Token,FileConflict.Ask,(q,_)=> {question=q; return Task.FromResult(FileConflict.Replace);},photo.Length);
+                    check(askedGet==mine && question is {Name:"photo.jpg",OnOtherPc:false} && question.IncomingSize==photo.Length && File.ReadAllBytes(mine).SequenceEqual(photo),"getting asks about this PC's same-named file, then replaces it when told to");
+                }
 
                 string locked=Path.Combine(source,"locked.txt"); File.WriteAllText(locked,"busy");
                 bool lockedDenied=false;
